@@ -8,7 +8,7 @@
  *
  * Copyright (C) The OpenCRVS Authors located at https://github.com/opencrvs/opencrvs-core/blob/master/AUTHORS.
  */
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import { faker } from '@faker-js/faker'
 import { addDays, format, subDays } from 'date-fns'
 import { formatDateObjectTo_dMMMMyyyy, login } from '@support/helpers'
@@ -77,10 +77,10 @@ const child = {
     // 31 February does not exist.
     invalid: { dd: '31', mm: '02', yyyy: '2024' },
     empty: { dd: '', mm: '', yyyy: '' },
-    inLateRegistrationPeriod: toDateParts(
+    lessThan1YearAgo: toDateParts(
       subDays(new Date(), LATE_REGISTRATION_DAYS - 5)
     ),
-    beforeLateRegistrationPeriod: toDateParts(
+    moreThan1YearAgo: toDateParts(
       subDays(new Date(), LATE_REGISTRATION_DAYS + 5)
     ),
     error: 'Must be a valid birth date',
@@ -126,6 +126,14 @@ const child = {
 
 const CHILD_DETAILS_URL = /\/pages\/child/
 
+// The dropdowns are react-select components. The menu, the selected value and
+// the × button have no test ID, no role and no label. So the test uses the
+// react-select class names. OpenCRVS sets the "react-select" prefix, so these
+// names do not change when the styles change.
+const DROPDOWN_MENU = '.react-select__menu'
+const DROPDOWN_VALUE = '.react-select__single-value'
+const DROPDOWN_CLEAR_BUTTON = '.react-select__clear-indicator'
+
 // The test finds the option in the dropdown of the field, not in the full
 // page. Other places on the page can show the same text. For example, after
 // "Health Institution" is selected, a new field has the label
@@ -138,7 +146,19 @@ async function selectDropdownOption(
   const field = page.locator(fieldId)
   await field.click()
   await field.getByText(option, { exact: true }).click()
-  await expect(field).toContainText(option)
+  // The open menu contains the text of each option. So the test checks that
+  // the menu closed and that the field shows the selected value.
+  await expect(field.locator(DROPDOWN_MENU)).toBeHidden()
+  await expect(field.locator(DROPDOWN_VALUE)).toHaveText(option)
+}
+
+/** Clicks the × button of the dropdown, and checks that it has no value. */
+async function clearDropdown(dropdown: Locator) {
+  // The dropdown must show a value first. Without this, the check for no
+  // value can pass when the test cleared nothing.
+  await expect(dropdown.locator(DROPDOWN_VALUE)).toHaveCount(1)
+  await dropdown.locator(DROPDOWN_CLEAR_BUTTON).click()
+  await expect(dropdown.locator(DROPDOWN_VALUE)).toHaveCount(0)
 }
 
 async function expectChildDetailsPage(page: Page) {
@@ -260,8 +280,9 @@ test(
     })
 
     await test.step('3.2 Keep the field empty', async () => {
-      // A selected value cannot be removed from the dropdown. So the test
-      // exits the form without saving and opens a new form.
+      // Step 3.1 filled the field. Step 3.2 needs a field that was never
+      // filled, so the test exits the form without saving and opens a new
+      // form. Step 3.3 tests the × button.
       await page.getByRole('button', { name: 'Exit', exact: true }).click()
       await page.getByRole('button', { name: 'Confirm' }).click()
       await expect(page).not.toHaveURL(CHILD_DETAILS_URL)
@@ -270,6 +291,18 @@ test(
 
       await goToReview(page)
 
+      await expect(page.getByTestId('child.gender-value')).toHaveText(
+        REQUIRED_VALIDATION_ERROR
+      )
+    })
+
+    await test.step('3.3 Select a value, then click the × button', async () => {
+      await changeOnReview(page, 'child.gender')
+      await selectDropdownOption(page, '#child____gender', 'Female')
+
+      await clearDropdown(page.locator('#child____gender'))
+
+      await goToReview(page)
       await expect(page.getByTestId('child.gender-value')).toHaveText(
         REQUIRED_VALIDATION_ERROR
       )
@@ -332,8 +365,8 @@ test(
       await openChildDetailsPage(page)
     })
 
-    await test.step('5.1 Enter a date of birth in the delayed registration period', async () => {
-      const dob = child.dob.inLateRegistrationPeriod
+    await test.step('5.1 Enter a date of birth less than 1 year ago', async () => {
+      const dob = child.dob.lessThan1YearAgo
       await enterDob(page, dob)
       await expect(reasonLabel).toBeHidden()
 
@@ -347,8 +380,8 @@ test(
       await changeOnReview(page, 'child.dob')
     })
 
-    await test.step('5.2 Enter a date of birth before the delayed registration period', async () => {
-      await enterDob(page, child.dob.beforeLateRegistrationPeriod)
+    await test.step('5.2 Enter a date of birth more than 1 year ago', async () => {
+      await enterDob(page, child.dob.moreThan1YearAgo)
 
       await expect(reasonLabel).toBeVisible()
     })
@@ -464,6 +497,46 @@ test(
         }
       })
     }
+
+    await test.step('6.3 Select a health institution, then click the × button on "Location of birth"', async () => {
+      const { search, inJurisdiction } = child.healthInstitution
+      const birthLocation = page.locator(
+        '#searchable-select-child____birthLocation'
+      )
+
+      await selectDropdownOption(
+        page,
+        '#child____placeOfBirth',
+        'Health Institution'
+      )
+      await birthLocation.locator('input').fill(search)
+      await selectLocationOption(page, inJurisdiction)
+      await expect(birthLocation.locator(DROPDOWN_VALUE)).toHaveText(
+        inJurisdiction
+      )
+
+      await clearDropdown(birthLocation)
+
+      await goToReview(page)
+      await expect(page.getByTestId('child.birthLocation-value')).toHaveText(
+        REQUIRED_VALIDATION_ERROR
+      )
+      await changeOnReview(page, 'child.birthLocation')
+    })
+
+    await test.step('6.4 Click the × button on "Place of delivery"', async () => {
+      // "Health Institution" is still selected from step 6.3.
+      await clearDropdown(page.locator('#child____placeOfBirth'))
+
+      // The dependent field "Location of birth" disappears.
+      await expect(page.locator('#child____birthLocation')).toHaveCount(0)
+
+      await goToReview(page)
+      await expect(page.getByTestId('child.placeOfBirth-value')).toHaveText(
+        REQUIRED_VALIDATION_ERROR
+      )
+      await expect(page.getByTestId('child.birthLocation-value')).toHaveCount(0)
+    })
   }
 )
 
@@ -534,19 +607,31 @@ test(
       }
     })
 
-    await test.step('7. An empty required address field shows an error on the review page', async () => {
-      // The country, the province and the district always have a value, and
-      // the village has a value from step 7.5. "Other" has a new address
-      // with an empty village, so the test uses it.
-      await selectDropdownOption(page, '#child____placeOfBirth', 'Other')
-      await expect(
-        page.locator('#child____birthLocation____other-form-input')
-      ).toBeVisible()
-      await goToReview(page)
+    // For Village, `#village` is the input of the dropdown, so the test uses
+    // the container `#searchable-select-village`. For Country, `#country` is
+    // the container.
+    await test.step('7.7 Click the × button on "Village"', async () => {
+      await clearDropdown(form.locator('#searchable-select-village'))
 
+      await goToReview(page)
       await expect(
-        page.getByTestId('child.birthLocation.other-value')
+        page.getByTestId('child.birthLocation.privateHome-value')
       ).toHaveText(child.address.emptyVillageError)
+      await changeOnReview(page, 'child.birthLocation.privateHome')
+    })
+
+    await test.step('7.8 Click the × button on "Country"', async () => {
+      await clearDropdown(form.locator('#country'))
+
+      // The dependent fields of Farajaland disappear.
+      for (const id of ['province', 'district', 'village']) {
+        await expect(form.locator(`#${id}`)).toHaveCount(0)
+      }
+
+      await goToReview(page)
+      await expect(
+        page.getByTestId('child.birthLocation.privateHome-value')
+      ).toHaveText(REQUIRED_VALIDATION_ERROR)
     })
   }
 )
@@ -576,6 +661,16 @@ test(
         await selectDropdownOption(page, '#child____attendantAtBirth', option)
       }
     })
+
+    await test.step('8.3 Click the × button', async () => {
+      await clearDropdown(page.locator('#child____attendantAtBirth'))
+
+      // The field is optional, so the review page shows no error.
+      await goToReview(page)
+      const value = page.getByTestId('child.attendantAtBirth-value')
+      await expect(value).toHaveCount(1)
+      await expect(value).toHaveText('')
+    })
   }
 )
 
@@ -603,6 +698,16 @@ test(
       for (const option of child.options.birthType) {
         await selectDropdownOption(page, '#child____birthType', option)
       }
+    })
+
+    await test.step('9.3 Click the × button', async () => {
+      await clearDropdown(page.locator('#child____birthType'))
+
+      // The field is optional, so the review page shows no error.
+      await goToReview(page)
+      const value = page.getByTestId('child.birthType-value')
+      await expect(value).toHaveCount(1)
+      await expect(value).toHaveText('')
     })
   }
 )
